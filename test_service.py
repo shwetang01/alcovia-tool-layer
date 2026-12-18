@@ -208,6 +208,19 @@ class ActionTests(ServiceTest):
         self.move("P001", "S001", "2026-12-26T11:15:00Z")
         self.assertEqual(len(self.events()), 1)
 
+    def test_retry_does_not_count_twice_and_the_old_slot_is_free(self):
+        # The parent moves S001. The teen retries the same request in UTC.
+        self.move("P001", "S001", "2026-12-28T17:30:00+05:30")
+        self.refused("invalid_request", "reschedule_session", "ST001",
+                     session_id="S001", new_datetime="2026-12-28T12:00:00Z")
+        self.assertEqual(len(self.events()), 1)
+
+        # Another family can now book the same mentor at the original start.
+        old_start = "2026-12-22T18:00:00+05:30"
+        moved = self.move("P004", "S002", old_start)
+        self.assertEqual(moved["session"]["start"], old_start)
+        self.assertEqual([event["session_id"] for event in self.events()], ["S001", "S002"])
+
     def test_limit_follows_student_across_callers_sessions_and_restart(self):
         self.move("P004", "S003", "2026-12-27T16:00:00+05:30")
         self.move("ST006", "S004", "2026-12-27T17:00:00+05:30")

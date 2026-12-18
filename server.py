@@ -6,6 +6,8 @@ from threading import Lock
 from catalog import TOOLS, ToolError
 from service import Service
 
+MAX_BODY = 64 * 1024
+
 
 def unique_keys(pairs):
     result = dict(pairs)
@@ -40,11 +42,16 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Transfer-Encoding") or len(lengths) > 1:
             raise ValueError
         size = int(lengths[0]) if lengths else 0
-        if not 0 <= size <= 65536:
+        if size < 0:
             raise ValueError
         if size == 0 and self.path == "/reset":
             return {}
-        return json.loads(self.rfile.read(size).decode("utf-8"), object_pairs_hook=unique_keys)
+        # Closing with unread bytes can reset the connection before the client gets the error.
+        # Read at most one byte past the limit, regardless of the advertised length.
+        payload = self.rfile.read(min(size, MAX_BODY + 1))
+        if size > MAX_BODY or len(payload) != size:
+            raise ValueError
+        return json.loads(payload.decode("utf-8"), object_pairs_hook=unique_keys)
 
     def do_POST(self):
         try:

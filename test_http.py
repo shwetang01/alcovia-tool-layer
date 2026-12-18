@@ -63,7 +63,7 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(len(self.log.read_text().splitlines()), 3)
 
     def test_malformed_and_ambiguous_requests_have_json_errors(self):
-        for body in (b"{", b"\xff", b"[]", b'{"role":"teen","role":"coach"}', b"x" * 65537,
+        for body in (b"{", b"\xff", b"[]", b'{"role":"teen","role":"coach"}',
                      {"role": "teen", "caller_id": "ST001", "args": None}):
             response = self.request("POST", "/tools/list_students", body)
             self.assertFalse(response["ok"])
@@ -72,24 +72,41 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(response["error"]["code"], "not_found")
         self.assertFalse(self.log.exists())
 
+    def test_body_size_limit_is_inclusive(self):
+        body = b'{"role":"teen","caller_id":"ST001","args":{}}'
+        at_limit = body.ljust(65536, b" ")
+        self.assertTrue(self.request("POST", "/tools/list_students", at_limit)["ok"])
+        response = self.request("POST", "/tools/list_students", at_limit + b" ")
+        self.assertEqual(response["error"]["code"], "invalid_request")
+
     def test_two_families_cannot_book_the_same_mentor_at_once(self):
+        slot = "2026-12-28T17:30:00+05:30"
+
         def move(pair):
             caller, session = pair
             request = {
                 "role": "parent", "caller_id": caller,
-                "args": {"session_id": session, "new_datetime": "2026-12-28T17:30:00+05:30"},
+                "args": {"session_id": session, "new_datetime": slot},
             }
             return self.request("POST", "/tools/reschedule_session", request)
 
+        def teen_bookings(student):
+            listing = self.request("POST", "/tools/list_sessions", {
+                "role": "teen", "caller_id": student,
+                "args": {"student_id": student, "status": "upcoming"},
+            })
+            return {row["session_id"]: row["start"] for row in listing["data"]["sessions"]}
+
         # S001 and S002 share M01. Only one can take the new slot.
+        before = {**teen_bookings("ST001"), **teen_bookings("ST005")}
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(move, [("P001", "S001"), ("P004", "S002")]))
         self.assertCountEqual([result["ok"] for result in results], [True, False])
-        self.assertEqual(len(self.log.read_text().splitlines()), 1)
+        winner = next(r["data"]["session"]["session_id"] for r in results if r["ok"])
+        self.assertEqual(json.loads(self.log.read_text())["session_id"], winner)
+        after = {**teen_bookings("ST001"), **teen_bookings("ST005")}
+        self.assertEqual(after, {**before, winner: slot})
+
         self.assertTrue(self.request("POST", "/reset")["ok"])
         self.assertEqual(self.log.read_bytes(), b"")
-        listing = self.request("POST", "/tools/list_sessions", {
-            "role": "teen", "caller_id": "ST001",
-            "args": {"student_id": "ST001", "status": "upcoming"},
-        })
-        self.assertEqual(listing["data"]["sessions"][0]["start"], "2026-12-22T18:00:00+05:30")
+        self.assertEqual({**teen_bookings("ST001"), **teen_bookings("ST005")}, before)
